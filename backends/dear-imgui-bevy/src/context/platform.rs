@@ -336,6 +336,10 @@ pub(super) fn sync_context_platform_feedback(
     ui: &imgui::Ui,
 ) {
     debug_assert_eq!(ui.context_id(), context_id);
+    let no_cursor_change = ui
+        .io()
+        .config_flags()
+        .contains(imgui::ConfigFlags::NO_MOUSE_CURSOR_CHANGE);
     #[cfg(feature = "render")]
     {
         let Some(host_window) = host_window else {
@@ -344,6 +348,15 @@ pub(super) fn sync_context_platform_feedback(
         let cursor_target = world.get_resource::<ImguiInputState>().and_then(|state| {
             state.platform_cursor_window_for_context(context_id, Some(host_window))
         });
+        if no_cursor_change {
+            if let Some(mut feedback) = world.get_resource_mut::<ImguiPlatformFeedback>() {
+                feedback.previous_cursor_windows.remove(&host_window);
+                if let Some(target) = cursor_target {
+                    feedback.previous_cursor_windows.remove(&target);
+                }
+            }
+            return;
+        }
         let Some(cursor_target) = cursor_target else {
             return;
         };
@@ -363,6 +376,9 @@ pub(super) fn sync_context_platform_feedback(
 
     #[cfg(not(feature = "render"))]
     {
+        if no_cursor_change {
+            return;
+        }
         let Some(host_window) = host_window else {
             return;
         };
@@ -397,12 +413,19 @@ pub(super) fn sync_context_platform_feedback(
             }
 
             let owns_cursor = Some(entity) == cursor_target;
-            cursor_options.visible = !owns_cursor || !hide_os_cursor;
+            let desired_visible = !owns_cursor || !hide_os_cursor;
+            if cursor_options.visible != desired_visible {
+                cursor_options.visible = desired_visible;
+            }
             match (
                 owns_cursor.then_some(cursor_icon.clone()).flatten(),
                 current_cursor_icon,
             ) {
-                (Some(desired), Some(mut current)) => *current = desired,
+                (Some(desired), Some(mut current)) => {
+                    if *current != desired {
+                        *current = desired;
+                    }
+                }
                 (Some(desired), None) => cursor_edits.push(CursorEdit::Insert(entity, desired)),
                 (None, Some(_)) => cursor_edits.push(CursorEdit::Remove(entity)),
                 (None, None) => {}
@@ -579,12 +602,19 @@ pub(super) fn finish_platform_feedback(world: &mut World) {
                 continue;
             }
             let request = cursor_requests.get(&entity);
-            cursor_options.visible = request.is_none_or(|request| request.visible);
+            let desired_visible = request.is_none_or(|request| request.visible);
+            if cursor_options.visible != desired_visible {
+                cursor_options.visible = desired_visible;
+            }
             match (
                 request.and_then(|request| request.icon.clone()),
                 current_cursor_icon,
             ) {
-                (Some(desired), Some(mut current)) => *current = desired,
+                (Some(desired), Some(mut current)) => {
+                    if *current != desired {
+                        *current = desired;
+                    }
+                }
                 (Some(desired), None) => cursor_edits.push(CursorEdit::Insert(entity, desired)),
                 (None, Some(_)) => cursor_edits.push(CursorEdit::Remove(entity)),
                 (None, None) => {}

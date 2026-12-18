@@ -1299,6 +1299,75 @@ fn input_platform_feedback_hides_os_cursor_when_imgui_requests_no_cursor() {
     assert!(entity.get::<CursorIcon>().is_none());
 }
 
+#[test]
+fn input_platform_feedback_does_not_mark_cursor_options_changed_when_unchanged() {
+    let _guard = imgui_context_guard();
+    let (mut app, primary) = app_with_primary_window();
+    let primary_pass = app.imgui_primary_pass().unwrap();
+    app.add_imgui_systems(&primary_pass, primary_pass.system(|_frame: ImguiFrame| {}))
+        .unwrap();
+
+    #[derive(Resource, Default)]
+    struct CursorChanges(usize);
+    app.init_resource::<CursorChanges>();
+    app.add_systems(
+        bevy_app::Last,
+        |mut count: ResMut<CursorChanges>, q: Query<(), Changed<CursorOptions>>| {
+            count.0 += q.iter().count();
+        },
+    );
+
+    // First frame initializes cursor state.
+    app.update();
+    let after_first = app.world().resource::<CursorChanges>().0;
+
+    // Subsequent unchanged frames must not trigger Changed<CursorOptions>.
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().resource::<CursorChanges>().0,
+        after_first,
+        "unchanged cursor visibility must not dirty Changed<CursorOptions> on subsequent frames"
+    );
+    let _ = primary;
+}
+
+#[test]
+fn input_platform_feedback_respects_no_mouse_cursor_change_config_flag() {
+    let _guard = imgui_context_guard();
+    let (mut app, primary) = app_with_primary_window();
+    let primary_pass = app.imgui_primary_pass().unwrap();
+    app.add_imgui_systems(&primary_pass, primary_pass.system(|_frame: ImguiFrame| {}))
+        .unwrap();
+
+    // Frame 1: ImGui manages cursor normally (records primary in previous_cursor_windows).
+    app.update();
+    assert!(app.world().entity(primary).get::<CursorOptions>().unwrap().visible);
+
+    // Frame 2: host app enables NO_MOUSE_CURSOR_CHANGE and hides the OS cursor.
+    {
+        let mut contexts = app.world_mut().non_send_mut::<ImguiContexts>();
+        let primary_id = contexts.primary_id().unwrap().unwrap();
+        contexts
+            .configure(primary_id, |context| {
+                let flags = context.io().config_flags() | imgui::ConfigFlags::NO_MOUSE_CURSOR_CHANGE;
+                context.io_mut().set_config_flags(flags);
+            })
+            .unwrap();
+    }
+    app.world_mut()
+        .entity_mut(primary)
+        .get_mut::<CursorOptions>()
+        .unwrap()
+        .visible = false;
+
+    app.update();
+    assert!(
+        !app.world().entity(primary).get::<CursorOptions>().unwrap().visible,
+        "NO_MOUSE_CURSOR_CHANGE must leave host-managed CursorOptions untouched"
+    );
+}
+
 #[cfg(all(feature = "multi-viewport", not(target_arch = "wasm32")))]
 #[test]
 fn input_platform_feedback_restores_cursor_on_previous_hovered_window() {
